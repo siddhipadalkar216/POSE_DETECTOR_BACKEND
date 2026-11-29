@@ -91,6 +91,26 @@ DEFAULT_EXERCISES = [
         },
         "default_tolerance": 20.0,
     },
+    {
+        "name": "Dumbbell Curl",
+        "metadata_json": {"category": "fat-burning", "equipment": "dumbbells", "counter": "reps"},
+        "default_tolerance": 20.0,
+    },
+    {
+        "name": "Dumbbell Shoulder Press",
+        "metadata_json": {"category": "fat-burning", "equipment": "dumbbells", "counter": "reps"},
+        "default_tolerance": 20.0,
+    },
+    {
+        "name": "Jumping Jacks",
+        "metadata_json": {"category": "fat-burning", "equipment": "none", "counter": "reps"},
+        "default_tolerance": 20.0,
+    },
+    {
+        "name": "Dips",
+        "metadata_json": {"category": "fat-burning", "equipment": "chair or dip bars", "counter": "reps"},
+        "default_tolerance": 20.0,
+    },
 ]
 
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
@@ -188,15 +208,22 @@ def create_app() -> Flask:
 
     init_engine_and_session(os.getenv("DATABASE_URL"), production=production)
 
-    # Seed default exercises if DB is empty
-    if db_session.query(Exercise).count() == 0:
-        for item in DEFAULT_EXERCISES:
-            ex = Exercise(
-                name=item["name"],
-                metadata_json=item.get("metadata_json"),
-                default_tolerance=item.get("default_tolerance", 15.0),
-            )
-            db_session.add(ex)
+    # Seed missing defaults so existing Neon databases also receive new catalog entries.
+    existing_exercise_names = {
+        (name or "").strip().casefold()
+        for (name,) in db_session.query(Exercise.name).all()
+    }
+    added_exercises = False
+    for item in DEFAULT_EXERCISES:
+        if item["name"].casefold() in existing_exercise_names:
+            continue
+        db_session.add(Exercise(
+            name=item["name"],
+            metadata_json=item.get("metadata_json"),
+            default_tolerance=item.get("default_tolerance", 15.0),
+        ))
+        added_exercises = True
+    if added_exercises:
         db_session.commit()
 
     def _require_auth():
