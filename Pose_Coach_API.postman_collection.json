@@ -1,0 +1,164 @@
+{
+  "info": {
+    "name": "Pose Coach API",
+    "description": "Manual Postman collection for the Pose Coach API. Before registration, set email to an inbox you can access and configure SMTP on the server. Register to receive an email OTP, enter it in the otp variable, then verify or log in; the collection saves auth_token automatically for protected requests. If the database starts empty, default exercise IDs are 1 Warrior II, 2 Tree Pose, 3 Chair Pose, 4 Squat, 5 Lunge, and 6 Push-up.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health and catalog",
+      "item": [
+        {
+          "name": "Health",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/health" }
+        },
+        {
+          "name": "List exercises",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/exercises" }
+        },
+        {
+          "name": "Get exercise by ID (default: Warrior II)",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/exercises?exercise_id={{exercise_id}}" }
+        },
+        {
+          "name": "Sarvam TTS status",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/tts/status" }
+        }
+      ]
+    },
+    {
+      "name": "Authentication and OTP",
+      "item": [
+        {
+          "name": "1. Request registration OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\",\n  \"username\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"name\": \"Postman User\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/auth/register"
+          },
+          "response": []
+        },
+        {
+          "name": "2. Verify registration OTP and sign in",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\",\n  \"code\": \"{{otp}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/auth/register/verify-otp"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.token) pm.collectionVariables.set('auth_token', body.token);"] } }]
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/auth/login"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.token) pm.collectionVariables.set('auth_token', body.token);"] } }]
+        },
+        {
+          "name": "Request forgot-password OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/auth/password/forgot"
+          }
+        },
+        {
+          "name": "Reset password with OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\",\n  \"code\": \"{{otp}}\",\n  \"password\": \"{{new_password}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/auth/password/reset"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Protected requests (sign in first)",
+      "item": [
+        {
+          "name": "Get profile",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": "{{base_url}}/api/v1/profile"
+          }
+        },
+        {
+          "name": "Update profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman User\",\n  \"email\": \"{{email}}\",\n  \"height_cm\": 172,\n  \"weight_kg\": 68\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/profile"
+          }
+        },
+        {
+          "name": "List workout logs",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": "{{base_url}}/api/v1/logs"
+          }
+        },
+        {
+          "name": "Create workout log",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"exercise_id\": {{exercise_id}},\n  \"score\": 0.82,\n  \"suggestions\": [\"Keep your knees tracking over your feet.\"],\n  \"landmarks\": {\n    \"source\": \"postman-example\",\n    \"sample_count\": 12\n  }\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/logs"
+          }
+        },
+        {
+          "name": "Generate Sarvam speech",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"input\": \"Keep your chest lifted and your back comfortable.\",\n  \"voice\": \"en_female\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/tts/speech"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Pose analysis (legacy server endpoint)",
+      "description": "The current server responds with HTTP 410 because pose analysis is performed in the frontend on-device. This request is included to make the API behavior explicit; use the web/mobile client for pose evaluation.",
+      "item": [
+        {
+          "name": "Legacy pose analyze (expected HTTP 410)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"exercise_id\": {{exercise_id}},\n  \"landmarks\": []\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/pose/analyze"
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    { "key": "base_url", "value": "http://127.0.0.1:5001" },
+    { "key": "email", "value": "your-email@example.com" },
+    { "key": "password", "value": "ChangeMe123!" },
+    { "key": "new_password", "value": "NewChangeMe123!" },
+    { "key": "otp", "value": "000000" },
+    { "key": "auth_token", "value": "" },
+    { "key": "exercise_id", "value": "1" }
+  ]
+}

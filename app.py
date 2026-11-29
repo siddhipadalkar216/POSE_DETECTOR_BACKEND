@@ -186,8 +186,7 @@ def create_app() -> Flask:
     token_serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="pose-coach-auth-v1")
     token_max_age = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", str(30 * 24 * 60 * 60)))
 
-    database_url = os.getenv("DATABASE_URL", "sqlite:///dev.db")
-    init_engine_and_session(database_url)
+    init_engine_and_session(os.getenv("DATABASE_URL"), production=production)
 
     # Seed default exercises if DB is empty
     if db_session.query(Exercise).count() == 0:

@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, JSON, Boolean, inspect, text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import declarative_base, sessionmaker, scoped_session, relationship
 
 
@@ -13,13 +14,59 @@ SessionLocal = None
 db_session = scoped_session(sessionmaker())
 
 
-def init_engine_and_session(database_url: Optional[str] = None) -> None:
+def _resolve_database_url(database_url: Optional[str] = None, *, production: bool = False) -> URL:
+    raw_url = (database_url or os.getenv("DATABASE_URL", "")).strip()
+    if not raw_url:
+        if production:
+            raise RuntimeError(
+                "DATABASE_URL must be set to a Neon PostgreSQL connection string in production."
+            )
+        raw_url = "sqlite:///dev.db"
+
+    try:
+        url = make_url(raw_url)
+    except Exception as exc:
+        raise RuntimeError("DATABASE_URL is not a valid SQLAlchemy connection URL.") from exc
+
+    # Accept legacy provider URLs while keeping Neon credentials safely URL-encoded.
+    if url.drivername == "postgres":
+        url = url.set(drivername="postgresql")
+
+    backend = url.get_backend_name()
+    if production and backend != "postgresql":
+        raise RuntimeError("Production DATABASE_URL must use PostgreSQL; SQLite is for local development only.")
+
+    if backend == "postgresql":
+        # Neon requires TLS. Preserve all parameters supplied by Neon's Connect dialog.
+        query = dict(url.query)
+        query.setdefault("sslmode", "require")
+        url = url.set(query=query)
+
+    return url
+
+
+def init_engine_and_session(database_url: Optional[str] = None, *, production: bool = False) -> None:
     global _engine, SessionLocal
-    if not database_url:
-        database_url = os.getenv("DATABASE_URL", "sqlite:///dev.db")
+    resolved_url = _resolve_database_url(database_url, production=production)
     echo_sql = os.getenv("SQL_ECHO", "0") == "1"
     print("[DB] Attempting database connection")
-    _engine = create_engine(database_url, echo=echo_sql, future=True)
+    engine_options = {
+        "echo": echo_sql,
+        "future": True,
+        "pool_pre_ping": True,
+    }
+    if resolved_url.get_backend_name() == "postgresql":
+        pool_size = int(os.getenv("DB_POOL_SIZE", "2"))
+        max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "0"))
+        pool_recycle = int(os.getenv("DB_POOL_RECYCLE_SECONDS", "300"))
+        if pool_size < 1 or max_overflow < 0 or pool_recycle < 0:
+            raise ValueError("DB_POOL_SIZE must be positive; DB_MAX_OVERFLOW and DB_POOL_RECYCLE_SECONDS cannot be negative.")
+        engine_options.update({
+            "pool_size": pool_size,
+            "max_overflow": max_overflow,
+            "pool_recycle": pool_recycle,
+        })
+    _engine = create_engine(resolved_url, **engine_options)
     try:
         with _engine.connect() as conn:
             conn.execute(text("SELECT 1"))

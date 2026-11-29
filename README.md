@@ -19,7 +19,8 @@ The lightweight production dependencies are in `requirements.txt`. The old serve
 
 - `APP_ENV=production` enables production checks.
 - `FLASK_SECRET_KEY` must be a random secret of at least 32 characters in production.
-- `DATABASE_URL` should point to persistent PostgreSQL in production. Use an externally reachable database URL when the API runs on Vercel.
+- `DATABASE_URL` must point to PostgreSQL in production. For Neon, copy the pooled connection string from **Neon Console → Connect** and keep `sslmode=require` (and any other supplied query parameters). Use the `-pooler` hostname for Vercel/serverless traffic. Production startup rejects missing URLs and SQLite; local development still defaults to `sqlite:///dev.db`.
+- `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_RECYCLE_SECONDS` optionally tune the small SQLAlchemy pool; defaults are `2`, `0`, and `300`.
 - `CORS_ORIGINS` is a comma-separated list of exact frontend origins, without trailing slashes.
 - `SARVAM_API_KEY` is optional and enables generated speech; keep it on the backend host only.
 - `SARVAM_TTS_MODEL` defaults to `bulbul:v4-flash`.
@@ -46,6 +47,6 @@ The lightweight production dependencies are in `requirements.txt`. The old serve
 
 ## Deploying the API to Vercel
 
-Set the Vercel project root to the directory containing `app.py` and `requirements.txt`. Keep the Flask preset and let Vercel install `requirements.txt`. Configure `APP_ENV`, `FLASK_SECRET_KEY`, `DATABASE_URL`, and `CORS_ORIGINS` in the Vercel project environment. Vercel's Flask entry point is the module-level `app` in `app.py`.
+Set the Vercel project root to the directory containing `app.py` and `requirements.txt` (`server/` in this repository). Keep the Flask preset and let Vercel install `requirements.txt`. Configure `APP_ENV=production`, `FLASK_SECRET_KEY`, the pooled Neon `DATABASE_URL`, and `CORS_ORIGINS` in the Vercel project environment. Vercel's Flask entry point is the module-level `app` in `app.py`.
 
 For the Render website + Vercel API setup, see [`../DEPLOYMENT.md`](../DEPLOYMENT.md).
