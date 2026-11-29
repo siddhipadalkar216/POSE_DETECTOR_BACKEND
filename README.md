@@ -22,7 +22,9 @@ The lightweight production dependencies are in `requirements.txt`. The old serve
 - `DATABASE_URL` should point to persistent PostgreSQL in production. Use an externally reachable database URL when the API runs on Vercel.
 - `CORS_ORIGINS` is a comma-separated list of exact frontend origins, without trailing slashes.
 - `SARVAM_API_KEY` is optional and enables generated speech; keep it on the backend host only.
-- `SARVAM_TTS_MODEL` defaults to `bulbul:v3`.
+- `SARVAM_TTS_MODEL` defaults to `bulbul:v4-flash`.
+- `SMTP_HOST` defaults to `smtp.gmail.com`; `SMTP_PORT` defaults to `587`.
+- `SMTP_USERNAME` is the Gmail address used to send codes. Set `SMTP_PASSWORD` or `GMAIL_APP_PASSWORD` to a Google App Password (not a Google API key). `MAIL_FROM` is optional and defaults to the sender address.
 - `TTS_API_URL`, `TTS_HEALTH_URL`, `TTS_API_KEY`, and `TTS_MODEL` are optional for a self-hosted compatible speech service.
 
 ## API
@@ -31,7 +33,10 @@ The lightweight production dependencies are in `requirements.txt`. The old serve
 - `GET /api/v1/tts/status`
 - `POST /api/v1/tts/speech`
 - `POST /api/v1/auth/register`
+- `POST /api/v1/auth/register/verify-otp`
 - `POST /api/v1/auth/login`
+- `POST /api/v1/auth/password/forgot`
+- `POST /api/v1/auth/password/reset`
 - `GET` and `PUT /api/v1/profile`
 - `GET /api/v1/exercises`
 - `POST /api/v1/logs`

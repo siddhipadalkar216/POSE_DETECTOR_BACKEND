@@ -1,7 +1,11 @@
 import os
 import base64
+import hashlib
+import hmac
 import re
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta
+from typing import Optional
 
 from flask import Flask, Response, jsonify, request
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -11,11 +15,13 @@ import requests
 
 # Support running both as a package (python -m server.app) and as a script (python server/app.py)
 try:
-    from .models import db_session, init_engine_and_session, Exercise, AttemptLog, User
+    from .models import db_session, init_engine_and_session, Exercise, AttemptLog, User, AuthOtpChallenge
     from . import azure_client
+    from .email_service import is_email_delivery_configured, send_otp_email
 except Exception:  # fallback when __package__ is None
-    from models import db_session, init_engine_and_session, Exercise, AttemptLog, User  # type: ignore
+    from models import db_session, init_engine_and_session, Exercise, AttemptLog, User, AuthOtpChallenge  # type: ignore
     import azure_client  # type: ignore
+    from email_service import is_email_delivery_configured, send_otp_email  # type: ignore
 
 # Minimal default catalog to populate dropdown without Azure
 DEFAULT_EXERCISES = [
@@ -101,13 +107,25 @@ SARVAM_LANGUAGE_CODES = {
 }
 SARVAM_NATIVE_LANGUAGES = ["en", "hi", "mr", "kn", "ta", "ml"]
 SUPPORTED_TTS_LANGUAGES = tuple(SARVAM_LANGUAGE_CODES)
+SARVAM_V4_SPEAKERS = {
+    "en": {"female": "simran_en_edtech", "male": "shubh_en_sports"},
+    "hi": {"female": "ishita_hi_edtech", "male": "rahul_hi_conversational"},
+    "mr": {"female": "ishita_mr_conversational", "male": "soham_mr_narration"},
+    "kn": {"female": "chaitra_kn_conversation", "male": "chetan_kn_conversation"},
+    # v4 accepts any supported language_code with a persona, so use the
+    # consistent English persona where the catalog has no dedicated Tamil/Malayalam pair.
+    "ta": {"female": "simran_en_edtech", "male": "shubh_en_sports"},
+    "ml": {"female": "simran_en_edtech", "male": "shubh_en_sports"},
+    "bho": {"female": "ishita_hi_edtech", "male": "rahul_hi_conversational"},
+}
 
 
 def _tts_configuration() -> dict:
     sarvam_key = os.getenv("SARVAM_API_KEY", "").strip()
     if sarvam_key:
+        model = os.getenv("SARVAM_TTS_MODEL", "bulbul:v4-flash").strip() or "bulbul:v4-flash"
         return {
-            "provider": "Sarvam Bulbul v3",
+            "provider": "Sarvam Bulbul v4 Flash" if model == "bulbul:v4-flash" else "Sarvam Bulbul",
             "configured": True,
             # Sarvam does not provide a TTS health probe; actual access is
             # confirmed when a user previews or requests a spoken cue.
@@ -115,6 +133,7 @@ def _tts_configuration() -> dict:
             "languages": SARVAM_NATIVE_LANGUAGES,
             "fallback_languages": ["bho"],
             "mode": "sarvam",
+            "model": model,
         }
 
     speech_url = os.getenv("TTS_API_URL", "").strip()
@@ -190,40 +209,184 @@ def create_app() -> Flask:
             payload = token_serializer.loads(token, max_age=token_max_age)
         except (BadSignature, SignatureExpired):
             return None
-        return payload.get("user_id") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            return None
+        user_id = payload.get("user_id")
+        user = db_session.get(User, int(user_id)) if user_id else None
+        if not user or int(payload.get("auth_version", 0)) != user.auth_version:
+            return None
+        return user.id
+
+    def _otp_digest(email: str, purpose: str, code: str) -> str:
+        message = f"{purpose}:{email}:{code}".encode("utf-8")
+        return hmac.new(app.config["SECRET_KEY"].encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+    def _issue_otp(email: str, purpose: str, payload: Optional[dict] = None):
+        now = datetime.utcnow()
+        challenge = db_session.query(AuthOtpChallenge).filter_by(email=email, purpose=purpose).first()
+        if challenge and (now - challenge.created_at).total_seconds() < 60:
+            return None, (jsonify({"error": "Wait a minute before requesting another code."}), 429)
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        try:
+            send_otp_email(email, code, purpose)
+        except Exception as error:
+            app.logger.warning("Email OTP delivery failed (%s)", type(error).__name__)
+            return None, (jsonify({"error": "Could not send the email code. Check the email service configuration and try again."}), 502)
+
+        if challenge is None:
+            challenge = AuthOtpChallenge(email=email, purpose=purpose)
+            db_session.add(challenge)
+        challenge.code_hash = _otp_digest(email, purpose, code)
+        challenge.payload_json = payload
+        challenge.expires_at = now + timedelta(minutes=10)
+        challenge.attempt_count = 0
+        challenge.created_at = now
+        db_session.commit()
+        return challenge, None
+
+    def _check_otp(email: str, purpose: str, code: str):
+        challenge = db_session.query(AuthOtpChallenge).filter_by(email=email, purpose=purpose).first()
+        if challenge is None:
+            return None, "No active code was found. Request a new one."
+        now = datetime.utcnow()
+        if challenge.expires_at <= now:
+            db_session.delete(challenge)
+            db_session.commit()
+            return None, "That code expired. Request a new one."
+        if challenge.attempt_count >= 5:
+            db_session.delete(challenge)
+            db_session.commit()
+            return None, "Too many attempts. Request a new code."
+        expected = _otp_digest(email, purpose, code)
+        if not hmac.compare_digest(challenge.code_hash, expected):
+            challenge.attempt_count += 1
+            if challenge.attempt_count >= 5:
+                db_session.delete(challenge)
+            db_session.commit()
+            return None, "That code is incorrect. Check it and try again."
+        return challenge, None
+
+    def _login_response(user: User):
+        token = token_serializer.dumps({"user_id": user.id, "auth_version": user.auth_version})
+        return jsonify({"token": token, "user": {
+            "id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "name": user.name,
+            "height_cm": user.height_cm,
+            "weight_kg": user.weight_kg,
+        }})
 
     @app.post("/api/v1/auth/register")
     def register():
         data = request.get_json(silent=True) or {}
-        username = (data.get("username") or "").strip()
-        password = (data.get("password") or "").strip()
-        email = (data.get("email") or "").strip() or None
-        if not username or not password:
-            return jsonify({"error": "username and password required"}), 400
-        if db_session.query(User).filter_by(username=username).first():
-            return jsonify({"error": "username taken"}), 409
-        if email and db_session.query(User).filter_by(email=email).first():
-            return jsonify({"error": "email already registered"}), 409
+        email = (data.get("email") or data.get("username") or "").strip().lower()
+        password = str(data.get("password") or "")
+        name = (data.get("name") or "").strip()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return jsonify({"error": "Enter a valid email address."}), 400
+        if len(password) < 8:
+            return jsonify({"error": "Password must be at least 8 characters."}), 400
+        if db_session.query(User).filter((User.username == email) | (User.email == email)).first():
+            return jsonify({"error": "An account already exists for this email."}), 409
+        if not is_email_delivery_configured():
+            return jsonify({"error": "Email OTP is not configured. Add your Gmail SMTP App Password to the server environment."}), 503
+
+        payload = {
+            "password_hash": generate_password_hash(password),
+            "name": name,
+        }
+        _, error = _issue_otp(email, "register", payload)
+        if error:
+            return error
+        return jsonify({"message": "A verification code was sent to your email."}), 202
+
+    @app.post("/api/v1/auth/register/verify-otp")
+    def verify_registration_otp():
+        data = request.get_json(silent=True) or {}
+        email = (data.get("email") or "").strip().lower()
+        code = re.sub(r"\s+", "", str(data.get("code") or ""))
+        if not re.fullmatch(r"\d{6}", code):
+            return jsonify({"error": "Enter the six-digit code from your email."}), 400
+        challenge, error = _check_otp(email, "register", code)
+        if error:
+            return jsonify({"error": error}), 400
+        if db_session.query(User).filter((User.username == email) | (User.email == email)).first():
+            db_session.delete(challenge)
+            db_session.commit()
+            return jsonify({"error": "An account already exists for this email."}), 409
+        payload = challenge.payload_json or {}
+        if not payload.get("password_hash"):
+            db_session.delete(challenge)
+            db_session.commit()
+            return jsonify({"error": "Registration expired. Start again."}), 400
         user = User(
-            username=username,
-            password_hash=generate_password_hash(password),
+            username=email,
+            password_hash=payload["password_hash"],
             email=email,
-            name=(data.get("name") or "").strip() or None,
+            name=payload.get("name") or None,
+            email_verified=True,
         )
         db_session.add(user)
+        db_session.delete(challenge)
         db_session.commit()
-        return jsonify({"id": user.id}), 201
+        response = _login_response(user)
+        response.status_code = 201
+        return response
 
     @app.post("/api/v1/auth/login")
     def login():
         data = request.get_json(silent=True) or {}
-        username = (data.get("username") or "").strip()
-        password = (data.get("password") or "").strip()
+        username = (data.get("username") or "").strip().lower()
+        password = str(data.get("password") or "")
         user = db_session.query(User).filter_by(username=username).first()
         if not user or not check_password_hash(user.password_hash, password):
             return jsonify({"error": "invalid credentials"}), 401
-        token = token_serializer.dumps({"user_id": user.id})
-        return jsonify({"token": token, "user": {"id": user.id, "username": user.username, "email": user.email, "name": user.name, "height_cm": user.height_cm, "weight_kg": user.weight_kg}})
+        if not user.email_verified:
+            return jsonify({"error": "Verify your email with the code we sent before signing in."}), 403
+        return _login_response(user)
+
+    @app.post("/api/v1/auth/password/forgot")
+    def request_password_reset():
+        if not is_email_delivery_configured():
+            return jsonify({"error": "Email OTP is not configured on the server."}), 503
+        data = request.get_json(silent=True) or {}
+        email = (data.get("email") or "").strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return jsonify({"error": "Enter a valid email address."}), 400
+
+        user = db_session.query(User).filter_by(email=email, email_verified=True).first()
+        if user:
+            _, error = _issue_otp(email, "password-reset")
+            if error:
+                app.logger.info("Password reset code was not sent (HTTP %s)", error[1])
+        # Do not reveal whether an address has an account.
+        return jsonify({"message": "If an account exists for that email, a reset code has been sent."}), 202
+
+    @app.post("/api/v1/auth/password/reset")
+    def reset_password():
+        data = request.get_json(silent=True) or {}
+        email = (data.get("email") or "").strip().lower()
+        code = re.sub(r"\s+", "", str(data.get("code") or ""))
+        password = str(data.get("password") or "")
+        if len(password) < 8:
+            return jsonify({"error": "Password must be at least 8 characters."}), 400
+        if not re.fullmatch(r"\d{6}", code):
+            return jsonify({"error": "Enter the six-digit code from your email."}), 400
+        challenge, error = _check_otp(email, "password-reset", code)
+        if error:
+            return jsonify({"error": error}), 400
+        user = db_session.query(User).filter_by(email=email, email_verified=True).first()
+        if not user:
+            db_session.delete(challenge)
+            db_session.commit()
+            return jsonify({"error": "That code is invalid or expired."}), 400
+        user.password_hash = generate_password_hash(password)
+        user.auth_version += 1
+        db_session.delete(challenge)
+        db_session.commit()
+        return jsonify({"message": "Password reset. You can now sign in."}), 200
 
     @app.get("/api/v1/profile")
     def get_profile():
@@ -244,8 +407,10 @@ def create_app() -> Flask:
         user = db_session.get(User, int(user_id))
         if not user:
             return jsonify({"error": "not found"}), 404
+        email = (data.get("email", user.email) or "").strip().lower()
+        if email != (user.email or "").lower():
+            return jsonify({"error": "Email changes require a separate verification flow."}), 400
         user.name = data.get("name", user.name)
-        user.email = data.get("email", user.email)
         user.height_cm = data.get("height_cm", user.height_cm)
         user.weight_kg = data.get("weight_kg", user.weight_kg)
         db_session.commit()
@@ -287,11 +452,17 @@ def create_app() -> Flask:
         language, gender = voice.rsplit("_", 1)
         if configuration["mode"] == "sarvam":
             api_key = os.getenv("SARVAM_API_KEY", "").strip()
+            model = configuration.get("model", "bulbul:v4-flash")
+            if model == "bulbul:v4-flash":
+                speaker = SARVAM_V4_SPEAKERS[language][gender]
+            else:
+                # Bulbul v3 accepts its classic short speaker IDs.
+                speaker = "shubh" if gender == "male" else "priya"
             payload = {
-                "model": os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
+                "model": model,
                 "text": spoken_text,
                 "language_code": SARVAM_LANGUAGE_CODES[language],
-                "speaker": "shubh" if gender == "male" else "priya",
+                "speaker": speaker,
                 "pace": 0.94,
                 "speech_sample_rate": 22050,
             }

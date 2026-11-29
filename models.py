@@ -2,7 +2,7 @@ import os
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, JSON, inspect, text
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, JSON, Boolean, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker, scoped_session, relationship
 
 
@@ -39,12 +39,15 @@ def init_engine_and_session(database_url: Optional[str] = None) -> None:
             "name": "VARCHAR(255)",
             "height_cm": "DOUBLE PRECISION",
             "weight_kg": "DOUBLE PRECISION",
+            # Existing accounts predate email verification and remain trusted.
+            "email_verified": "BOOLEAN NOT NULL DEFAULT TRUE",
+            "auth_version": "INTEGER NOT NULL DEFAULT 0",
         }
         with _engine.begin() as conn:
             for column_name, sql_type in additions.items():
                 if column_name not in columns:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN {column_name} {sql_type}"))
-        print("[DB] User table columns ensured (email, name, height_cm, weight_kg)")
+        print("[DB] User table columns ensured (email, name, height_cm, weight_kg, email_verified, auth_version)")
     except Exception:
         print("[DB] Compatibility migration skipped; inspect the database schema.")
 
@@ -59,6 +62,21 @@ class User(Base):
     name = Column(String(255), nullable=True)
     height_cm = Column(Float, nullable=True)
     weight_kg = Column(Float, nullable=True)
+    email_verified = Column(Boolean, nullable=False, default=False)
+    auth_version = Column(Integer, nullable=False, default=0)
+
+
+class AuthOtpChallenge(Base):
+    __tablename__ = "auth_otp_challenges"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(255), nullable=False, index=True)
+    purpose = Column(String(32), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False)
+    payload_json = Column(JSON, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    attempt_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class Exercise(Base):
