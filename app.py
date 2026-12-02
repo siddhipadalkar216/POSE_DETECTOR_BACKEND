@@ -623,8 +623,15 @@ def create_app() -> Flask:
             return jsonify({"error": "unauthorized"}), 401
         q = db_session.query(AttemptLog)
         if user_id:
-            q = q.filter(AttemptLog.user_id == int(user_id))
+            q = q.filter(
+                AttemptLog.user_id == int(user_id),
+                AttemptLog.deleted_at.is_(None),
+            )
         rows = q.order_by(AttemptLog.timestamp.desc()).limit(1000).all()
+        hidden_count = db_session.query(AttemptLog).filter(
+            AttemptLog.user_id == int(user_id),
+            AttemptLog.deleted_at.is_not(None),
+        ).count()
         payload = [
             {
                 "id": r.id,
@@ -638,7 +645,31 @@ def create_app() -> Flask:
             }
             for r in rows
         ]
-        return jsonify({"logs": payload}), 200
+        return jsonify({"logs": payload, "hidden_count": hidden_count}), 200
+
+    @app.delete("/api/v1/logs")
+    def hide_all_logs() -> tuple:
+        user_id = _require_auth()
+        if not user_id:
+            return jsonify({"error": "unauthorized"}), 401
+        hidden_count = db_session.query(AttemptLog).filter(
+            AttemptLog.user_id == int(user_id),
+            AttemptLog.deleted_at.is_(None),
+        ).update({AttemptLog.deleted_at: datetime.utcnow()}, synchronize_session=False)
+        db_session.commit()
+        return jsonify({"hidden_count": hidden_count}), 200
+
+    @app.post("/api/v1/logs/restore")
+    def restore_hidden_logs() -> tuple:
+        user_id = _require_auth()
+        if not user_id:
+            return jsonify({"error": "unauthorized"}), 401
+        restored_count = db_session.query(AttemptLog).filter(
+            AttemptLog.user_id == int(user_id),
+            AttemptLog.deleted_at.is_not(None),
+        ).update({AttemptLog.deleted_at: None}, synchronize_session=False)
+        db_session.commit()
+        return jsonify({"restored_count": restored_count}), 200
 
     @app.teardown_appcontext
     def shutdown_session(exception=None):

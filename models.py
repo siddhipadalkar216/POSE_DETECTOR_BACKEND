@@ -94,7 +94,14 @@ def init_engine_and_session(database_url: Optional[str] = None, *, production: b
             for column_name, sql_type in additions.items():
                 if column_name not in columns:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN {column_name} {sql_type}"))
-        print("[DB] User table columns ensured (email, name, height_cm, weight_kg, email_verified, auth_version)")
+        attempt_columns = {column["name"] for column in inspect(_engine).get_columns("attempt_logs")}
+        with _engine.begin() as conn:
+            if "deleted_at" not in attempt_columns:
+                conn.execute(text("ALTER TABLE attempt_logs ADD COLUMN deleted_at TIMESTAMP NULL"))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_attempt_logs_deleted_at ON attempt_logs (deleted_at)"
+            ))
+        print("[DB] User and workout history columns ensured")
     except Exception:
         print("[DB] Compatibility migration skipped; inspect the database schema.")
 
@@ -144,6 +151,7 @@ class AttemptLog(Base):
     exercise_id = Column(Integer, ForeignKey("exercises.id"), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+    deleted_at = Column(DateTime, nullable=True, index=True)
     score = Column(Float, default=0.0, nullable=False)
     suggestions_json = Column(JSON, nullable=True)
     landmarks_json = Column(JSON, nullable=True)

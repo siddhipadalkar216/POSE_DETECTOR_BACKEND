@@ -42,6 +42,8 @@ The lightweight production dependencies are in `requirements.txt`. The old serve
 - `GET /api/v1/exercises`
 - `POST /api/v1/logs`
 - `GET /api/v1/logs`
+- `DELETE /api/v1/logs` (soft-hide all of the signed-in user's workouts)
+- `POST /api/v1/logs/restore` (restore previously hidden workouts)
 
 `POST /api/v1/pose/analyze` now returns `410 Gone` for older clients. Current clients analyze camera frames locally and send only workout summaries to the API.
 
