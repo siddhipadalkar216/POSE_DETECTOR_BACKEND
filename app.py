@@ -624,7 +624,7 @@ def create_app() -> Flask:
         q = db_session.query(AttemptLog)
         if user_id:
             q = q.filter(AttemptLog.user_id == int(user_id))
-        rows = q.order_by(AttemptLog.timestamp.desc()).limit(200).all()
+        rows = q.order_by(AttemptLog.timestamp.desc()).limit(1000).all()
         payload = [
             {
                 "id": r.id,
